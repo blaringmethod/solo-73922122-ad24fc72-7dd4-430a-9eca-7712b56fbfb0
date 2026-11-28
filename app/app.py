@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -84,6 +85,16 @@ def create_app(config: Config | None = None) -> Flask:
     def too_large(_e):
         return render_template("error.html",
                                message="录音超过 2 MB 上限，已拒绝上传。"), 413
+
+    @app.errorhandler(400)
+    @app.errorhandler(404)
+    @app.errorhandler(409)
+    def api_error(e):
+        # 团体播放接口全部由前端 fetch 调用，返回 JSON 便于展示与对账；
+        # 其余路径（角色隔离、越权访问等）保持 HTML 错误页行为。
+        if request.path.startswith(("/librarian/group", "/visitor/group")):
+            return {"error": e.description}, e.code
+        return render_template("error.html", message=e.description), e.code
 
     # ------------------------------------------------------------- librarian
     @app.route("/", methods=["GET"])
@@ -273,6 +284,189 @@ def create_app(config: Config | None = None) -> Flask:
             abort(404)
         return send_from_directory(cfg.audio_dir, filename, mimetype="audio/mpeg")
 
+    # ------------------------------------------------- librarian group session
+    def _json_body() -> dict:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            abort(400, description="JSON object body required")
+        return data
+
+    def _group_payload(conn, session: sqlite3.Row, now: float) -> dict:
+        """Snapshot of the group plus the pinned playlist, for the librarian."""
+        items = [
+            {
+                "position": r["position"],
+                "text": r["text"],
+                "audio_url": url_for(
+                    "visitor_audio",
+                    publication_id=session["publication_id"],
+                    filename=r["audio_file"],
+                ),
+            }
+            for r in db.group_publication_items(conn, session)
+        ]
+        return {
+            "session_id": session["id"],
+            "publication_id": session["publication_id"],
+            "position": session["position"],
+            "state": session["state"],
+            "base_pos": session["base_pos"],
+            "started_at": session["started_at"],
+            "version": session["version"],
+            "server_time": now,
+            "items": items,
+        }
+
+    @app.route("/librarian/group", methods=["GET"])
+    def librarian_group_get():
+        require_role("librarian")
+        conn = get_conn()
+        session = db.active_group_session(conn)
+        if session is None:
+            return {"session": None}
+        return {"session": _group_payload(conn, session, time.time())}
+
+    @app.route("/librarian/group/start", methods=["POST"])
+    def librarian_group_start():
+        """开讲：锁定当前上架版，从该版的某一句首播。同一时间只带一个团。"""
+        require_role("librarian")
+        conn = get_conn()
+        data = _json_body()
+        try:
+            position = int(data.get("position"))
+        except (TypeError, ValueError):
+            abort(400, description="missing/invalid position")
+        with db.immediate(conn):
+            if db.active_group_session(conn) is not None:
+                abort(409, description="已有团体在进行中，请先结束当前团体")
+            pub = db.active_publication(conn)
+            if pub is None:
+                abort(409, description="尚无上架版，无法开讲")
+            valid = {
+                r["position"] for r in db.publication_items(conn, pub["id"])
+            }
+            if position not in valid:
+                abort(400, description="所选句子不在当前上架版中")
+            session = db.create_group_session(conn, pub["id"], position, time.time())
+        return _group_payload(conn, session, time.time())
+
+    @app.route("/librarian/group/pause", methods=["POST"])
+    def librarian_group_pause():
+        require_role("librarian")
+        conn = get_conn()
+        data = _json_body()
+        with db.immediate(conn):
+            session = db.active_group_session(conn)
+            if session is None:
+                abort(404, description="没有进行中的团体")
+            if session["state"] != "playing":
+                abort(409, description="团体当前不在播放中")
+            # 以服务端时间线为准冻结进度，不信任前端自报的 currentTime。
+            now = time.time()
+            pos = max(now - session["started_at"] + session["base_pos"], 0.0)
+            session = db.update_group_session(
+                conn, session["id"], state="paused", base_pos=pos
+            )
+        return _group_payload(conn, session, time.time())
+
+    @app.route("/librarian/group/resume", methods=["POST"])
+    def librarian_group_resume():
+        require_role("librarian")
+        conn = get_conn()
+        with db.immediate(conn):
+            session = db.active_group_session(conn)
+            if session is None:
+                abort(404, description="没有进行中的团体")
+            if session["state"] != "paused":
+                abort(409, description="团体当前不在暂停状态")
+            now = time.time()
+            session = db.update_group_session(
+                conn,
+                session["id"],
+                state="playing",
+                started_at=now,
+                base_pos=session["base_pos"],
+            )
+        return _group_payload(conn, session, time.time())
+
+    @app.route("/librarian/group/switch", methods=["POST"])
+    def librarian_group_switch():
+        """切到同版另一句：新句从头播，版本号 +1 让所有游客换源。"""
+        require_role("librarian")
+        conn = get_conn()
+        data = _json_body()
+        try:
+            position = int(data.get("position"))
+        except (TypeError, ValueError):
+            abort(400, description="missing/invalid position")
+        with db.immediate(conn):
+            session = db.active_group_session(conn)
+            if session is None:
+                abort(404, description="没有进行中的团体")
+            valid = {
+                r["position"]
+                for r in db.group_publication_items(conn, session)
+            }
+            if position not in valid:
+                abort(400, description="所选句子不在本团体锁定的上架版中")
+            now = time.time()
+            session = db.update_group_session(
+                conn,
+                session["id"],
+                state="playing",
+                position=position,
+                started_at=now,
+                base_pos=0.0,
+            )
+        return _group_payload(conn, session, time.time())
+
+    @app.route("/librarian/group/tick", methods=["POST"])
+    def librarian_group_tick():
+        """馆员端周期心跳：把本端播放位置回写时间线，修正漂移与缓冲抖动。
+
+        只在 playing 时接受；以服务端时钟重定基准（rebase），进度单调不减。
+        """
+        require_role("librarian")
+        conn = get_conn()
+        data = _json_body()
+        try:
+            current = float(data.get("current_time"))
+        except (TypeError, ValueError):
+            abort(400, description="missing/invalid current_time")
+        current = max(0.0, current)
+        with db.immediate(conn):
+            session = db.active_group_session(conn)
+            if session is None:
+                abort(404, description="没有进行中的团体")
+            if session["state"] != "playing":
+                # 状态已被暂停/结束等操作改变：拒绝心跳，让前端按最新状态对齐。
+                abort(409, description="团体当前不在播放中")
+            now = time.time()
+            old_pos = now - session["started_at"] + session["base_pos"]
+            if current + 0.5 < old_pos:
+                # 明显回拉（超过半秒）才拒绝：前端缓冲恢复、定时器抖动等
+                # 造成的小漂移允许用馆员本端实际播放位置重定基准。
+                abort(409, description="心跳进度明显落后于团体时间线")
+            session = db.update_group_session(
+                conn,
+                session["id"],
+                state="playing",
+                started_at=now,
+                base_pos=current,
+            )
+        return _group_payload(conn, session, time.time())
+
+    @app.route("/librarian/group/end", methods=["POST"])
+    def librarian_group_end():
+        require_role("librarian")
+        conn = get_conn()
+        with db.immediate(conn):
+            session = db.active_group_session(conn)
+            if session is None:
+                abort(404, description="没有进行中的团体")
+            db.close_group_session(conn, session["id"])
+        return {"ok": True}
+
     # --------------------------------------------------------------- visitor
     @app.route("/visitor", methods=["GET"])
     def visitor_home():
@@ -325,6 +519,21 @@ def create_app(config: Config | None = None) -> Flask:
         if owned is None or filename != secure_filename(filename):
             abort(404)
         return send_from_directory(cfg.audio_dir, filename, mimetype="audio/mpeg")
+
+    @app.route("/visitor/group", methods=["GET"])
+    def visitor_group_get():
+        """游客「跟团收听」轮询的唯一数据源：团体当前状态 + 锁定版播放列表。
+
+        游客按返回的时间线自行换算当前进度，从团体当前进度接入；
+        暂停期间加入则拿到固定的 base_pos，停在团体的暂停位置。
+        """
+        require_role("visitor")
+        conn = get_conn()
+        session = db.active_group_session(conn)
+        if session is None:
+            return {"session": None, "server_time": time.time()}
+        payload = _group_payload(conn, session, time.time())
+        return {"session": payload, "server_time": time.time()}
 
     @app.route("/healthz")
     def healthz():

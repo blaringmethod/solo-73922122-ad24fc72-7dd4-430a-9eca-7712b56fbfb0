@@ -73,5 +73,58 @@
     {% endif %}
   </form>
 </section>
-<script src="{{ url_for('static', filename='librarian.js') }}"></script>
+
+<section class="group-console card" id="group-console">
+  <div class="card-head">
+    <h2>团体播放</h2>
+    <span class="badge" id="group-badge">未开讲</span>
+  </div>
+  {% if publication %}
+  <p class="muted">开讲即锁定当前上架版（第 {{ publication.id }} 版），
+     本团切句只在该版内切换；同一时间只能带一个团。</p>
+  <div class="group-controls">
+    <label>开讲句子：
+      <select id="group-start-position">
+        {% for it in pub_items %}
+        <option value="{{ it.position }}">第 {{ it.position }} 句</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button id="group-start-btn" type="button">开讲</button>
+    <button id="group-pause-btn" type="button" disabled>暂停</button>
+    <button id="group-resume-btn" type="button" disabled>继续</button>
+    <label>切到同版另一句：
+      <select id="group-switch-position"></select>
+    </label>
+    <button id="group-switch-btn" type="button" disabled>切句（从句首播）</button>
+    <button id="group-end-btn" type="button" class="danger" disabled>结束本团</button>
+  </div>
+  <div class="group-monitor">
+    <audio id="group-audio" preload="none"></audio>
+    <p id="group-status" class="muted">尚未开讲。</p>
+  </div>
+  {% else %}
+  <p class="muted">尚无上架版，无法开讲。</p>
+  {% endif %}
+</section>
+<script>
+  window.GROUP_CONFIG = {
+    urls: {
+      get: "{{ url_for('librarian_group_get') }}",
+      start: "{{ url_for('librarian_group_start') }}",
+      pause: "{{ url_for('librarian_group_pause') }}",
+      resume: "{{ url_for('librarian_group_resume') }}",
+      switch: "{{ url_for('librarian_group_switch') }}",
+      tick: "{{ url_for('librarian_group_tick') }}",
+      end: "{{ url_for('librarian_group_end') }}"
+    },
+    pubItems: [
+      {% for it in pub_items %}
+      { position: {{ it.position }}, text: {{ it.text | tojson }} }{% if not loop.last %},{% endif %}
+      {% endfor %}
+    ]
+  };
+</script>
+<script src="{{ url_for('static', filename='group_common.js') }}"></script>
+<script src="{{ url_for('static', filename='librarian_group.js') }}"></script>
 {% endblock %}

@@ -81,3 +81,20 @@ audio { height: 36px; }
 #player-audio { width: 100%; margin: 14px 0; }
 #playlist { padding-left: 22px; }
 #playlist li { margin-bottom: 6px; }
+
+.group-console, .group-join { margin-top: 22px; }
+.group-controls {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 12px 0;
+}
+.group-controls select {
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+  font: inherit;
+}
+.group-monitor { margin-top: 8px; }
+#group-audio { width: 100%; margin: 8px 0; }
+button.secondary { background: #e8eef8; color: var(--accent); }
+button.danger { background: #b42318; }
+button.danger:disabled { background: #d9a4a0; }
+#group-badge, #join-badge { background: #e8f0fe; color: #1a4fa0; }
+.group-join { margin-bottom: 18px; }

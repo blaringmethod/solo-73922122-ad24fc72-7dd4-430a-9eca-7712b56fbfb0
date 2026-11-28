@@ -7,6 +7,24 @@
   <p class="muted">解说尚未上架，请稍后再来。</p>
 {% else %}
   <p class="pub-info">正在收听第 <strong id="pub-id">{{ publication.id }}</strong> 版解说</p>
+
+  <section class="group-join card" id="group-join">
+    <div class="card-head">
+      <h2>团体收听</h2>
+      <span class="badge" id="join-badge">未跟团</span>
+    </div>
+    <p class="muted">馆员开讲后点「跟团收听」，从团体当前进度接入；
+       暂停期间加入会停在团体的暂停位置，缓冲恢复后自动追齐。</p>
+    <div class="group-controls">
+      <button id="join-btn" type="button">跟团收听</button>
+      <button id="leave-btn" type="button" class="secondary" disabled>退出跟团</button>
+    </div>
+    <div class="group-monitor">
+      <audio id="group-audio" preload="none"></audio>
+      <p id="group-status" class="muted">尚未跟团。</p>
+    </div>
+  </section>
+
   <div class="player">
     <button id="play-btn" type="button">从头播放</button>
     <button id="replay-btn" type="button" disabled>再从头播放（取当时最新版）</button>
@@ -14,6 +32,11 @@
     <ol id="playlist"></ol>
     <p id="play-status" class="muted"></p>
   </div>
+  <script>
+    window.VISITOR_GROUP_URL = "{{ url_for('visitor_group_get') }}";
+  </script>
+  <script src="{{ url_for('static', filename='group_common.js') }}"></script>
+  <script src="{{ url_for('static', filename='visitor_group.js') }}"></script>
 {% endif %}
 
 <script>

@@ -60,6 +60,22 @@ CREATE TABLE IF NOT EXISTS publication_item (
     audio_file     TEXT NOT NULL,
     PRIMARY KEY (publication_id, position)
 );
+
+-- 团体播放：同一时间只允许存在一个未结束的团体（is_active = 1 至多一行）。
+-- 团体开讲时锁定当时的上架版，之后切句只在该版内切换，中途再上架不影响本团。
+CREATE TABLE IF NOT EXISTS group_session (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    publication_id INTEGER NOT NULL REFERENCES publication(id),
+    position       INTEGER NOT NULL,          -- 当前句（该上架版内）
+    state          TEXT NOT NULL,             -- 'playing' | 'paused' | 'ended'
+    -- 播放进度的时间线：state=playing 时 position = now - started_at + base_pos；
+    -- paused/ended 时进度就是 base_pos。全部使用 UTC epoch 秒（浮点）。
+    started_at     REAL,
+    base_pos       REAL NOT NULL DEFAULT 0,
+    version        INTEGER NOT NULL DEFAULT 1, -- 每次状态变化 +1（前端对账用）
+    is_active      INTEGER NOT NULL DEFAULT 1,
+    updated_at     TEXT NOT NULL
+);
 """
 
 
@@ -158,3 +174,80 @@ def all_confirmed_current(conn: sqlite3.Connection) -> bool:
         ):
             return False
     return True
+
+
+# --------------------------------------------------------------- group session
+def active_group_session(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    """The one and only live group, or None. At most one row may be active."""
+    return conn.execute(
+        "SELECT * FROM group_session WHERE is_active = 1 "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+
+
+def get_group_session(conn: sqlite3.Connection, session_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM group_session WHERE id = ?", (session_id,)
+    ).fetchone()
+
+
+def create_group_session(
+    conn: sqlite3.Connection,
+    publication_id: int,
+    position: int,
+    started_at: float,
+) -> sqlite3.Row:
+    """Open a new group. Caller must hold an IMMEDIATE transaction and have
+    verified no active group exists."""
+    cur = conn.execute(
+        """INSERT INTO group_session
+           (publication_id, position, state, started_at, base_pos, version,
+            is_active, updated_at)
+           VALUES (?, ?, 'playing', ?, 0, 1, 1, ?)""",
+        (publication_id, position, started_at, utcnow()),
+    )
+    return get_group_session(conn, cur.lastrowid)
+
+
+def update_group_session(
+    conn: sqlite3.Connection,
+    session_id: int,
+    *,
+    state: str,
+    position: int | None = None,
+    started_at: float | None = None,
+    base_pos: float | None = None,
+) -> sqlite3.Row:
+    """Apply a librarian-driven state transition and bump the version.
+
+    Caller must hold an IMMEDIATE transaction.  None fields keep their value.
+    """
+    row = get_group_session(conn, session_id)
+    if row is None:
+        raise ValueError(f"group session {session_id} not found")
+    conn.execute(
+        """UPDATE group_session
+           SET state = ?,
+               position = COALESCE(?, position),
+               started_at = COALESCE(?, started_at),
+               base_pos = COALESCE(?, base_pos),
+               version = version + 1,
+               updated_at = ?
+           WHERE id = ?""",
+        (state, position, started_at, base_pos, utcnow(), session_id),
+    )
+    return get_group_session(conn, session_id)
+
+
+def close_group_session(conn: sqlite3.Connection, session_id: int) -> None:
+    conn.execute(
+        "UPDATE group_session SET is_active = 0, updated_at = ? WHERE id = ?",
+        (utcnow(), session_id),
+    )
+
+
+def group_publication_items(
+    conn: sqlite3.Connection, session: sqlite3.Row
+) -> list[sqlite3.Row]:
+    """The playlist the group pinned when it started (immutable snapshot)."""
+    return publication_items(conn, session["publication_id"])

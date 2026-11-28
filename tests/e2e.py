@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 import requests
 from werkzeug.serving import make_server
@@ -292,6 +293,116 @@ def main() -> int:
             allow_redirects=True,
         )
         check("后缀为 .mp3 但内容不是 MP3 被拒", "不是有效的 MP3" in r.text)
+
+        print("\n== 场景 8：团体播放全流程 ==")
+        # 当前激活版为 v3；团体接口有角色隔离。
+        check("游客不能开讲 (404)",
+              requests.post(f"{V}/librarian/group/start", json={"position": 1}
+                            ).status_code == 404)
+        check("馆员不能访问游客团体接口 (404)",
+              requests.get(f"{L}/visitor/group").status_code == 404)
+        check("开讲前游客查不到团体",
+              requests.get(f"{V}/visitor/group").json()["session"] is None)
+
+        r = requests.post(f"{L}/librarian/group/start", json={"position": 1})
+        check("开讲成功返回团体快照", r.status_code == 200)
+        g = r.json()
+        check("团体锁定当前激活版 v3", g["publication_id"] == 3, str(g["publication_id"]))
+        check("团体从第 1 句、playing、版本 1 开始",
+              g["position"] == 1 and g["state"] == "playing" and g["version"] == 1)
+        check("团体播放列表含 3 句且走 v3 快照路由",
+              len(g["items"]) == 3
+              and all("/visitor/audio/3/" in it["audio_url"] for it in g["items"]))
+
+        r2 = requests.post(f"{L}/librarian/group/start", json={"position": 2})
+        check("同一时间只能带一个团：重复开讲 409", r2.status_code == 409)
+        check("非法句子开讲/切句 400",
+              requests.post(f"{L}/librarian/group/switch",
+                            json={"position": 99}).status_code == 400)
+
+        # 游客轮询：从团体当前进度接入
+        vg = requests.get(f"{V}/visitor/group").json()["session"]
+        check("游客拿到同一团体（同 id、同句、同版本）",
+              vg["session_id"] == g["session_id"] and vg["position"] == 1
+              and vg["version"] == 1)
+        for it in vg["items"]:
+            resp = requests.get(V + it["audio_url"])
+            check(f"团体音轨可下载：第{it['position']}句",
+                  resp.status_code == 200 and len(resp.content) > 0)
+
+        # 心跳 rebase：馆员本端播放 0.8s
+        time.sleep(0.3)
+        t = requests.post(f"{L}/librarian/group/tick", json={"current_time": 0.8})
+        check("播放中心跳 200 并以馆员位置重定基准",
+              t.status_code == 200 and abs(t.json()["base_pos"] - 0.8) < 0.05)
+
+        # 暂停：进度冻结，暂停期间加入的游客停在同一位置
+        p = requests.post(f"{L}/librarian/group/pause", json={}).json()
+        check("暂停后 state=paused 且版本号 +1",
+              p["state"] == "paused" and p["version"] == g["version"] + 2)
+        frozen = p["base_pos"]
+        check("暂停位置合理（0.8s 附近）", 0.7 <= frozen <= 1.6, str(frozen))
+        time.sleep(0.8)
+        vg2 = requests.get(f"{V}/visitor/group").json()["session"]
+        check("暂停期间团体进度不前进",
+              vg2["state"] == "paused" and abs(vg2["base_pos"] - frozen) < 1e-6)
+        check("暂停态心跳被拒 409",
+              requests.post(f"{L}/librarian/group/tick",
+                            json={"current_time": 2.0}).status_code == 409)
+        check("暂停态重复暂停 409",
+              requests.post(f"{L}/librarian/group/pause", json={}).status_code == 409)
+
+        # 继续：从冻结位置恢复
+        rs = requests.post(f"{L}/librarian/group/resume", json={}).json()
+        check("继续后恢复 playing 且基准位置不变",
+              rs["state"] == "playing" and abs(rs["base_pos"] - frozen) < 1e-6)
+        check("播放态重复继续 409",
+              requests.post(f"{L}/librarian/group/resume", json={}).status_code == 409)
+
+        # 切句：同版另一句从头播，版本号 +1
+        sw = requests.post(f"{L}/librarian/group/switch",
+                           json={"position": 3}).json()
+        check("切到第 3 句后从头播（base_pos=0）",
+              sw["position"] == 3 and sw["state"] == "playing"
+              and sw["base_pos"] == 0.0 and sw["publication_id"] == 3)
+        vg3 = requests.get(f"{V}/visitor/group").json()["session"]
+        check("游客轮询同步到第 3 句与新版本",
+              vg3["position"] == 3 and vg3["version"] == sw["version"])
+
+        # 团体期间再上架 v4：本团仍锁定 v3
+        html = requests.get(f"{L}/librarian").text
+        t3, a3 = parse_versions(html, 3)
+        requests.post(f"{L}/librarian/sentences/3/text",
+                      data={"text_version": t3,
+                            "text": "梅瓶原用于储酒，后来成为厅堂常见的陈设瓷。"})
+        html = requests.get(f"{L}/librarian").text
+        t3b, _ = parse_versions(html, 3)
+        requests.post(
+            f"{L}/librarian/sentences/3/audio",
+            data={"text_version": t3b},
+            files={"audio": ("s3new.mp3", io.BytesIO(fake_mp3(500)), "audio/mpeg")},
+        )
+        html = requests.get(f"{L}/librarian").text
+        t3c, a3b = parse_versions(html, 3)
+        requests.post(f"{L}/librarian/sentences/3/confirm",
+                      data={"text_version": t3c, "audio_version": a3b})
+        r = requests.post(f"{L}/librarian/publish", allow_redirects=True)
+        check("团体进行中可上架 v4", "第 4 版" in r.text)
+        vg4 = requests.get(f"{V}/visitor/group").json()["session"]
+        check("在讲团体不受换版影响，仍锁定 v3",
+              vg4["publication_id"] == 3
+              and all("/visitor/audio/3/" in it["audio_url"] for it in vg4["items"]))
+        check("新开团才会锁 v4（先结束旧团）",
+              requests.post(f"{L}/librarian/group/end", json={}).status_code == 200)
+        g2 = requests.post(f"{L}/librarian/group/start",
+                           json={"position": 2}).json()
+        check("新团体锁定最新上架版 v4", g2["publication_id"] == 4)
+        check("结束后游客查不到团体",
+              requests.post(f"{L}/librarian/group/end", json={}).status_code == 200
+              and requests.get(f"{V}/visitor/group").json()["session"] is None)
+        check("无团体时暂停 404",
+              requests.post(f"{L}/librarian/group/pause",
+                            json={}).status_code == 404)
 
         lib.stop()
         vis.stop()
