@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}馆员工作台 · {{ exhibit.name }}{% endblock %}
+{% block header %}馆员工作台 · {{ exhibit.name }}{% endblock %}
+{% block content %}
+
+{% if publication %}
+  <p class="pub-info">当前上架版：第 <strong>{{ publication.id }}</strong> 版
+     （上架时间 {{ publication.created_at }}）</p>
+{% else %}
+  <p class="pub-info">尚无上架版</p>
+{% endif %}
+
+<section class="sentences">
+{% for s in sentences %}
+  <article class="card" data-position="{{ s.position }}">
+    <div class="card-head">
+      <h2>第 {{ s.position }} 句</h2>
+      <span class="badge badge-{{ s.status }}">{{ s.status }}</span>
+      <span class="versions">词 v{{ s.text_version }} · 录音 v{{ s.audio_version }}</span>
+    </div>
+
+    <p class="current-text">{{ s.text }}</p>
+
+    <details class="edit-text" {% if false %}open{% endif %}>
+      <summary>改词（改后需补录）</summary>
+      <form method="post"
+            action="{{ url_for('edit_text', position=s.position) }}">
+        <input type="hidden" name="text_version" value="{{ s.text_version }}">
+        <textarea name="text" rows="2" required>{{ s.text }}</textarea>
+        <button type="submit">保存改词</button>
+      </form>
+    </details>
+
+    <form class="upload" method="post" enctype="multipart/form-data"
+          action="{{ url_for('upload_audio', position=s.position) }}">
+      <input type="hidden" name="text_version" value="{{ s.text_version }}">
+      <label>上传 MP3（≤ {{ max_mb }} MB）：
+        <input type="file" name="audio" accept="audio/mpeg,.mp3" required>
+      </label>
+      <button type="submit">上传录音</button>
+    </form>
+
+    {% if s.audio_file %}
+    <div class="listen">
+      <audio controls preload="none"
+             src="{{ url_for('librarian_audio', filename=s.audio_file) }}"
+             data-audio-version="{{ s.audio_version }}"></audio>
+      <form method="post"
+            action="{{ url_for('confirm_sentence', position=s.position) }}">
+        <input type="hidden" name="text_version" value="{{ s.text_version }}">
+        <input type="hidden" name="audio_version" value="{{ s.audio_version }}">
+        <button type="submit" class="confirm-btn" disabled>
+          试听完整录音后确认
+        </button>
+      </form>
+    </div>
+    {% else %}
+    <p class="muted">暂无录音</p>
+    {% endif %}
+  </article>
+{% endfor %}
+</section>
+
+<section class="publish">
+  {% set all_ok = sentences | selectattr('status', 'equalto', '已按现稿确认') | list | length == 3 %}
+  <form method="post" action="{{ url_for('publish') }}">
+    <button type="submit" class="publish-btn"
+      {% if not all_ok %}title="三句都按现稿确认后才能上架"{% endif %}>
+      整版上架
+    </button>
+    {% if not all_ok %}
+      <p class="muted">三句都显示「已按现稿确认」后才可整版上架；上架被拒时保留原版。</p>
+    {% endif %}
+  </form>
+</section>
+<script src="{{ url_for('static', filename='librarian.js') }}"></script>
+{% endblock %}

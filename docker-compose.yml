@@ -1,0 +1,41 @@
+services:
+  librarian:
+    build: .
+    image: museum-guide:latest
+    environment:
+      APP_ROLE: librarian
+      GUIDE_DB_PATH: /data/guide.db
+      GUIDE_AUDIO_DIR: /data/audio
+      FLASK_SECRET_KEY: change-me-in-production
+    volumes:
+      - guide_data:/data
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  visitor:
+    image: museum-guide:latest
+    build: .
+    environment:
+      APP_ROLE: visitor
+      GUIDE_DB_PATH: /data/guide.db
+      GUIDE_AUDIO_DIR: /data/audio
+    volumes:
+      - guide_data:/data
+    ports:
+      - "8001:8000"
+    depends_on:
+      librarian:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  guide_data:

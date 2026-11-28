@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}游客导览 · 展品解说{% endblock %}
+{% block header %}游客导览{% endblock %}
+{% block content %}
+
+{% if publication is none %}
+  <p class="muted">解说尚未上架，请稍后再来。</p>
+{% else %}
+  <p class="pub-info">正在收听第 <strong id="pub-id">{{ publication.id }}</strong> 版解说</p>
+  <div class="player">
+    <button id="play-btn" type="button">从头播放</button>
+    <button id="replay-btn" type="button" disabled>再从头播放（取当时最新版）</button>
+    <audio id="player-audio" controls preload="none"></audio>
+    <ol id="playlist"></ol>
+    <p id="play-status" class="muted"></p>
+  </div>
+{% endif %}
+
+<script>
+(function () {
+  const audio = document.getElementById('player-audio');
+  const playBtn = document.getElementById('play-btn');
+  const replayBtn = document.getElementById('replay-btn');
+  const list = document.getElementById('playlist');
+  const status = document.getElementById('play-status');
+  let playlist = [];
+  let index = 0;
+  let pinnedPubId = null;
+
+  async function startFromBeginning() {
+    const resp = await fetch("{{ url_for('visitor_start') }}", { cache: 'no-store' });
+    const data = await resp.json();
+    if (!data.items || data.items.length === 0) {
+      status.textContent = '暂无可播放的解说。';
+      return;
+    }
+    // 从这一刻起锁定本次播放所用的上架版，途中换版不受影响。
+    pinnedPubId = data.publication_id;
+    playlist = data.items;
+    index = 0;
+    list.innerHTML = '';
+    playlist.forEach((it) => {
+      const li = document.createElement('li');
+      li.textContent = '第' + it.position + '句：' + it.text;
+      list.appendChild(li);
+    });
+    document.getElementById('pub-id').textContent = pinnedPubId;
+    status.textContent = '本次播放锁定第 ' + pinnedPubId + ' 版，连播三句。';
+    playCurrent();
+  }
+
+  function playCurrent() {
+    if (index >= playlist.length) {
+      status.textContent = '第 ' + pinnedPubId + ' 版三句已全部播完。';
+      replayBtn.disabled = false;
+      return;
+    }
+    audio.src = playlist[index].audio_url;
+    audio.play().catch(() => {});
+    status.textContent = '第 ' + pinnedPubId + ' 版 · 正在播放第 ' +
+      playlist[index].position + ' 句（共 ' + playlist.length + ' 句）。';
+  }
+
+  audio.addEventListener('ended', () => { index += 1; playCurrent(); });
+  playBtn.addEventListener('click', startFromBeginning);
+  replayBtn.addEventListener('click', startFromBeginning);
+})();
+</script>
+{% endblock %}

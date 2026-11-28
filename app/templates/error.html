@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}操作未完成{% endblock %}
+{% block header %}操作未完成{% endblock %}
+{% block content %}
+  <p class="flash flash-error">{{ message }}</p>
+  <p><a href="{{ url_for('librarian_home') }}">返回馆员工作台</a></p>
+{% endblock %}
